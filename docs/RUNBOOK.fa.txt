@@ -1,0 +1,61 @@
+راهنمای اجرا روی لپ‌تاپ (فعلاً فقط متن؛ هیچ‌کدام اجرا نشده است)
+=================================================================
+همه دستورها از داخل پوشه rn-testlab اجرا می‌شوند. هیچ‌کدام به هاست زنده وصل نمی‌شود.
+
+0. پیش‌نیاز
+   scripts/lab.sh prereqs
+   scripts/lab.sh init-env              # .env با مقدارهای تصادفی؛ هرگز مقدار زنده نگذارید
+
+1. فایل‌هایی که خودتان می‌گذارید
+   source-zip/Ravandnama-0.6.9-review-a3-1.zip
+   schema/live-structure.sql            # phpMyAdmin: Export > Custom > Structure only > Add AUTO_INCREMENT value
+   schema/migrations-data.sql           # phpMyAdmin: فقط داده جدول migrations (سه نام)
+
+2. سورس
+   scripts/lab.sh verify-source         # بررسی SHA-256، استخراج، ثبت هش (evidence/source-hashes-before.txt)
+
+3. بالا آوردن
+   scripts/lab.sh up
+   scripts/lab.sh import-schema
+   scripts/lab.sh make-baselines        # snapshotهای none و seed19
+   scripts/lab.sh isolation-check       # باید ISOLATION OK بدهد؛ وگرنه ادامه ندهید
+
+4. پیش‌شرط‌ها (باید همه پاس شوند)
+   scripts/lab.sh p-sqlmode             # مستند sql_mode و نوع id از PDO (evidence/pdo_probe-main.json)
+   scripts/lab.sh p-http                # P-HTTP-1..4
+   scripts/lab.sh t0                    # T0a..T0d و T-iso1..3  (T-iso3 موازی: APP_WORKERS=4 در .env و up دوباره)
+
+5. سناریوها (هر کدام از snapshot تازه شروع می‌شود)
+   scripts/lab.sh ctl s2
+   scripts/lab.sh ctl s3
+   scripts/lab.sh ctl s4
+   scripts/lab.sh ctl s5a ; scripts/lab.sh ctl s5b
+   scripts/lab.sh ctl s6
+   scripts/lab.sh ctl s7
+   scripts/lab.sh s1 40                 # ثبت‌نام عادی، دیتابیس خالی
+   scripts/lab.sh s1b1 40               # 40 نمونه مستقل، هرکدام از snapshot تازه با seed 1..9
+   scripts/lab.sh s1b2 40               # توالی؛ جدا از s1b1 گزارش می‌شود
+
+6. strict (S10)  - پشته جدا
+   RNLAB_STACK=strict scripts/lab.sh up
+   RNLAB_STACK=strict scripts/lab.sh import-schema
+   RNLAB_STACK=strict scripts/lab.sh make-baselines
+   RNLAB_STACK=strict scripts/lab.sh p-sqlmode
+   RNLAB_STACK=strict scripts/lab.sh s10
+
+7. S8 (کاملاً اختیاری، پروژه جدا، قابل‌حذف؛ پیش‌نیاز هیچ چیز دیگر نیست)
+   RNLAB_PROJECT=rnlab-s8 scripts/lab.sh up
+   RNLAB_PROJECT=rnlab-s8 scripts/lab.sh import-schema
+   RNLAB_PROJECT=rnlab-s8 scripts/lab.sh make-baselines
+   RNLAB_PROJECT=rnlab-s8 RNLAB_CONFIRM_S8=yes scripts/lab.sh s8
+   RNLAB_PROJECT=rnlab-s8 RNLAB_CONFIRM_DESTROY=rnlab-s8 scripts/lab.sh destroy
+
+8. پایان
+   scripts/lab.sh source-recheck        # T0e: هش سورس نباید تغییر کرده باشد
+   scripts/lab.sh down                  # داده‌ها می‌مانند
+   RNLAB_CONFIRM_DESTROY=rnlab scripts/lab.sh destroy   # حذف کامل volumeهای آزمایشگاه
+
+خروجی برای ارسال به من (فقط فایل‌های زیر از evidence/؛ همه داده مصنوعی‌اند):
+   pdo_probe-*.json  probe-http-*.jsonl  t0-*.jsonl  ctl-*.jsonl  s1-*.jsonl  s1b1-*.jsonl  s1b2-*.jsonl
+   source-hashes-before.txt  source-hashes-after.txt
+اگر چیزی شبیه ایمیل واقعی، هش یا توکن در خروجی دیدید، نفرستید و اعلام کنید.

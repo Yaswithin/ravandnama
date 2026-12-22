@@ -1,0 +1,146 @@
+# rn-testlab: isolated lab for Ravandnama 0.6.9 tests B and C.
+# - No "ports:" anywhere: nothing is published to the host. Tests run from the "runner" container on the lab network.
+# - labnet is "internal": containers have no route to the internet or to any real host.
+# - The Ravandnama source is mounted READ-ONLY. Only the app log directory is writable.
+# - Nothing here refers to any live host, domain or credential.
+name: rnlab
+
+x-lab-env: &lab-env
+  APP_DEBUG: "1"
+  REGISTRATION: open
+  MAX_USERS: "100000"
+  # Lab-only deviation: lets the runner send a different client IP per request so the 8-per-15-minutes
+  # registration limit does not stop the series. Record this difference when reporting results.
+  TRUSTED_PROXY_HEADER: X-Forwarded-For
+  RN_LAB: "1"
+  RN_LAB_KEY: ${LAB_KEY:?run scripts/lab.sh init-env first}
+  PHP_CLI_SERVER_WORKERS: ${APP_WORKERS:-1}
+
+x-app-base: &app-base
+  build:
+    context: ./docker
+    args:
+      PHP_IMAGE: ${PHP_IMAGE:-php:8.4-cli}
+  image: rnlab-php:lab
+  working_dir: /srv/app
+  read_only: true
+  tmpfs:
+    - /tmp
+  cap_drop:
+    - ALL
+  security_opt:
+    - no-new-privileges:true
+  restart: "no"
+
+services:
+  db:
+    image: ${MARIADB_IMAGE:-mariadb:11.8.10}
+    # sql_mode EMPTY, as reported for the live database. Align other server settings with the live Q1 output.
+    command: ["--sql-mode=", "--character-set-server=utf8mb4"]
+    environment:
+      MARIADB_DATABASE: ${LAB_DB_NAME:-rn_lab}
+      MARIADB_USER: ${LAB_DB_USER:-rn_lab_user}
+      MARIADB_PASSWORD: ${LAB_DB_PASS:?run scripts/lab.sh init-env first}
+      MARIADB_ROOT_PASSWORD: ${LAB_DB_ROOT_PASS:?run scripts/lab.sh init-env first}
+    volumes:
+      - db_data:/var/lib/mysql
+    networks: [labnet]
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 5s
+      timeout: 5s
+      retries: 40
+    restart: "no"
+
+  app:
+    <<: *app-base
+    command: ["php", "-d", "auto_prepend_file=/lab/inject/lab_inject.php", "-d", "opcache.enable=0", "-d", "opcache.enable_cli=0",
+              "-S", "0.0.0.0:8080", "-t", "/srv/app/public", "/srv/app/public/router.php"]
+    environment:
+      <<: *lab-env
+      DB_DSN: mysql:host=db;dbname=${LAB_DB_NAME:-rn_lab};charset=utf8mb4
+      DB_USER: ${LAB_DB_USER:-rn_lab_user}
+      DB_PASS: ${LAB_DB_PASS:?run scripts/lab.sh init-env first}
+      RN_LAB_LOG: /lab/log/inject.log
+    volumes:
+      - ./source:/srv/app:ro
+      - ./lab:/lab/inject:ro
+      - lablog:/lab/log
+      - applogs:/srv/app/storage/logs
+    depends_on:
+      db:
+        condition: service_healthy
+    networks: [labnet]
+
+  # Same app against a STRICT sql_mode database (scenario S10). Started only with --profile strict.
+  db_strict:
+    profiles: [strict]
+    image: ${MARIADB_IMAGE:-mariadb:11.8.10}
+    command: ["--sql-mode=STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO,NO_AUTO_CREATE_USER,NO_ENGINE_SUBSTITUTION", "--character-set-server=utf8mb4"]
+    environment:
+      MARIADB_DATABASE: ${LAB_DB_NAME:-rn_lab}
+      MARIADB_USER: ${LAB_DB_USER:-rn_lab_user}
+      MARIADB_PASSWORD: ${LAB_DB_PASS:?run scripts/lab.sh init-env first}
+      MARIADB_ROOT_PASSWORD: ${LAB_DB_ROOT_PASS:?run scripts/lab.sh init-env first}
+    volumes:
+      - db_strict_data:/var/lib/mysql
+    networks: [labnet]
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 5s
+      timeout: 5s
+      retries: 40
+    restart: "no"
+
+  app_strict:
+    <<: *app-base
+    profiles: [strict]
+    command: ["php", "-d", "auto_prepend_file=/lab/inject/lab_inject.php", "-d", "opcache.enable=0", "-d", "opcache.enable_cli=0",
+              "-S", "0.0.0.0:8080", "-t", "/srv/app/public", "/srv/app/public/router.php"]
+    environment:
+      <<: *lab-env
+      DB_DSN: mysql:host=db_strict;dbname=${LAB_DB_NAME:-rn_lab};charset=utf8mb4
+      DB_USER: ${LAB_DB_USER:-rn_lab_user}
+      DB_PASS: ${LAB_DB_PASS:?run scripts/lab.sh init-env first}
+      RN_LAB_LOG: /lab/log/inject.log
+    volumes:
+      - ./source:/srv/app:ro
+      - ./lab:/lab/inject:ro
+      - lablog_strict:/lab/log
+      - applogs_strict:/srv/app/storage/logs
+    depends_on:
+      db_strict:
+        condition: service_healthy
+    networks: [labnet]
+
+  # Test runner: runs the PHP probes and scenarios inside the lab network. Started only with --profile tools.
+  runner:
+    <<: *app-base
+    profiles: [tools]
+    entrypoint: []
+    command: ["php", "/lab/inject/pdo_probe.php"]
+    environment:
+      <<: *lab-env
+      DB_DSN: mysql:host=db;dbname=${LAB_DB_NAME:-rn_lab};charset=utf8mb4
+      DB_USER: ${LAB_DB_USER:-rn_lab_user}
+      DB_PASS: ${LAB_DB_PASS:?run scripts/lab.sh init-env first}
+      LAB_APP_URL: http://app:8080
+      LAB_LOG: /lab/log/inject.log
+    volumes:
+      - ./lab:/lab/inject:ro
+      - lablog:/lab/log:ro
+      - lablog_strict:/lab/log_strict:ro
+      - ./evidence:/evidence
+    networks: [labnet]
+
+networks:
+  labnet:
+    internal: true
+
+volumes:
+  db_data:
+  db_strict_data:
+  lablog:
+  lablog_strict:
+  applogs:
+  applogs_strict:

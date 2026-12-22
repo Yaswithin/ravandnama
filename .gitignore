@@ -1,0 +1,14 @@
+# Never publish: lab secrets, data derived from the live database, the Ravandnama source, generated evidence.
+.env
+snapshots/*
+!snapshots/.gitkeep
+evidence/*
+!evidence/.gitkeep
+schema/*
+!schema/.gitkeep
+source/
+source.tmp/
+source-zip/*
+!source-zip/.gitkeep
+*.zip
+*.log
