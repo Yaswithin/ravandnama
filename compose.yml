@@ -12,6 +12,14 @@ x-lab-env: &lab-env
   # Lab-only deviation: lets the runner send a different client IP per request so the 8-per-15-minutes
   # registration limit does not stop the series. Record this difference when reporting results.
   TRUSTED_PROXY_HEADER: X-Forwarded-For
+  # Application settings read by the 0.6.9 source through Env::get (getenv wins over any .env file; source/.env must not exist).
+  # Keys the source reads: APP_DEBUG, CORS_ORIGIN, DB_DSN, DB_USER, DB_PASS, MAX_USERS, NODES, NODE_NAME, NODE_URL,
+  # REGISTRATION, TRUSTED_PROXY_HEADER. DB_* are set per service below; the rest are set here.
+  # Single-node settings, as in a one-host production .env: NODES empty makes /auth/locate answer 404 (as on a single host).
+  CORS_ORIGIN: "null"
+  NODES: ""
+  NODE_URL: ""
+  NODE_NAME: lab
   RN_LAB: "1"
   RN_LAB_KEY: ${LAB_KEY:?run scripts/lab.sh init-env first}
   PHP_CLI_SERVER_WORKERS: ${APP_WORKERS:-1}

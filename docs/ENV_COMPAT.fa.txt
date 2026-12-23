@@ -1,0 +1,28 @@
+سازگاری متغیرهای محیطی Compose با سورس Ravandnama 0.6.9
+=======================================================
+روش: همه فراخوانی‌های Env::get و getenv در app/، routes/ و public/ سورس خوانده شد (بررسی ایستا). Env::get اول getenv را می‌خواند و بعد فایل .env را؛
+سورس آزمایشگاه نباید .env داشته باشد (verify-source آن را رد می‌کند)، پس مقدار همیشه از Compose می‌آید.
+
+کلید سورس        | کاربرد در کد                                   | مقدار در Compose                          | یادداشت
+-----------------+------------------------------------------------+-------------------------------------------+--------------------------------------------
+DB_DSN           | Db.php:83 (پیش‌فرض sqlite)                     | mysql:host=db;dbname=...;charset=utf8mb4  | حتماً تنظیم است؛ بدون آن به SQLite می‌رود. DSN زنده را ندیده‌ام (charset زنده تایید نشده)
+DB_USER          | Db.php:88                                      | rn_lab_user                               | مقدار خالی به null تبدیل می‌شود (?: null)
+DB_PASS          | Db.php:88                                      | رمز تصادفی آزمایشگاهی از .env             | هرگز رمز واقعی نیست
+APP_DEBUG        | index.php:35 (پیام 500)                        | 1                                         | تفاوت با تولید (احتمالاً 0): فقط متن خطای 500 را تغییر می‌دهد؛ ثبت شود
+REGISTRATION     | CapacityController:21 (پیش‌فرض open)           | open                                      |
+MAX_USERS        | AuthService:24 (پیش‌فرض 2000)                  | 100000                                    | تفاوت عمدی تا سقف ثبت‌نام آزمایش را قطع نکند
+TRUSTED_PROXY_HEADER | Http::ip (پیش‌فرض خالی)                    | X-Forwarded-For                           | تفاوت عمدی آزمایشگاهی (IP متفاوت برای هر درخواست)؛ در گزارش نتایج ذکر شود
+CORS_ORIGIN      | Http::allowedOrigins (پیش‌فرض null)            | null (اضافه شد در این نسخه)               | درخواست‌های runner بدون هدر Origin هستند؛ تاثیری ندارد
+NODES            | Http, AuthController::locate                   | خالی (اضافه شد)                           | خالی یا یک نود: /auth/locate جواب 404 می‌دهد؛ مثل یک هاست
+NODE_URL         | Http::allowedOrigins, CapacityController       | خالی (اضافه شد)                           | آدرس واقعی هیچ‌جا نیامده
+NODE_NAME        | CapacityController:24 (پیش‌فرض node)           | lab (اضافه شد)                            |
+
+بررسی‌های دیگر
+- کلید دیگری که سورس بخواند وجود ندارد (grep روی Env::get / getenv / $_ENV). composer.json: php >=8.1، ext-pdo، ext-json؛ کد از mb_substr، mb_str_split و ctype_digit هم استفاده می‌کند (mbstring و ctype در build_check چک می‌شوند).
+- PDO: Db.php با ERRMODE_EXCEPTION، FETCH_ASSOC و ATTR_EMULATE_PREPARES=false متصل می‌شود؛ با mysqlnd و PHP 8.4 این همان چیزی است که تست C (نوع int در users.id) باید ببیند. زنده: mysqlnd میزبان هنوز تایید نشده.
+- نشست PDO: برنامه sql_mode را تنظیم نمی‌کند؛ مقدار جلسه از سرور می‌آید (آزمایشگاه: خالی با --sql-mode=). p-sqlmode مقدار واقعی جلسه PDO را ثبت می‌کند.
+- Compose متغیرهای ${LAB_*} را از .env کنار compose.yml می‌گیرد؛ این .env با init-env ساخته می‌شود و در Git نیست.
+- مسیر نوشتنی: read_only:true + tmpfs /tmp. برنامه فقط به storage/logs می‌نویسد (rn_log، HealthController)؛ آن مسیر volume قابل‌نوشتن است و پوشه storage/logs در ZIP سورس وجود دارد، پس نقطه اتصال روی سورس چیزی نمی‌سازد.
+- PHP_CLI_SERVER_WORKERS از APP_WORKERS (پیش‌فرض 1) می‌آید و فقط برای T-iso3 باید 4 شود.
+- محدودیت: با اینکه DB_DSN زنده دیده نشده، فقط host/dbname در آزمایشگاه متفاوت است؛ اگر DSN زنده گزینه‌های دیگری دارد (مثلاً port یا charset دیگر) آن را به من بدهید تا مقایسه شود.
+- تفاوت‌های عمدی آزمایشگاه با تولید (فهرست کامل): APP_DEBUG=1، MAX_USERS=100000، TRUSTED_PROXY_HEADER=X-Forwarded-For، سرور php -S با auto_prepend_file به‌جای Apache/LiteSpeed InfinityFree.

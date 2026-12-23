@@ -17,6 +17,8 @@ rn-testlab : آزمایشگاه ایزوله برای آزمایش‌های B و
  compose.yml            سه سرویس (db، app، runner) + پروفایل strict؛ شبکه داخلی؛ بدون پورت منتشرشده
  docker/Dockerfile      تصویر PHP 8.4 با pdo_mysql (درایور mysqlnd)
  lab/lab_inject.php     تزریق UUID با auto_prepend_file (فقط آزمایشگاه)
+ lab/sql_guard.php      نگهبان پیش‌فرض‌ردکردن برای فایل‌های import-schema
+ docker/build_check.php  بررسی زمان build (curl، pdo_mysql، mysqlnd، ...)
  lab/lab_common.php     توابع مشترک (HTTP، خواندن دیتابیس، مدل پیش‌بینی)
  lab/pdo_probe.php      آزمایش C: نوع id از PDO و sql_mode (فقط خواندنی، بدون چاپ مقدار)
  lab/scenario.php       آزمایش‌های probe-http، t0، trial، ctl

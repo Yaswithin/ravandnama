@@ -59,3 +59,5 @@
    pdo_probe-*.json  probe-http-*.jsonl  t0-*.jsonl  ctl-*.jsonl  s1-*.jsonl  s1b1-*.jsonl  s1b2-*.jsonl
    source-hashes-before.txt  source-hashes-after.txt
 اگر چیزی شبیه ایمیل واقعی، هش یا توکن در خروجی دیدید، نفرستید و اعلام کنید.
+
+یادداشت نسخه ۲: import-schema قبل از وارد کردن، هر دو فایل SQL را با lab/sql_guard.php می‌سنجد (فقط INSERT به migrations و ساختار جدول‌ها). جزئیات: docs/REVISION_2.fa.txt

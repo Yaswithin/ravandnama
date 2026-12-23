@@ -127,12 +127,16 @@ cmd_import_schema() {
   local s=schema/live-structure.sql m=schema/migrations-data.sql
   [ -f "$s" ] || die "missing ${s} (phpMyAdmin export: structure only, with AUTO_INCREMENT values)"
   [ -f "$m" ] || die "missing ${m} (phpMyAdmin export: DATA of the table 'migrations' only)"
-  if grep -qiE '^[[:space:]]*INSERT[[:space:]]+INTO' "$s"; then die "${s} contains INSERT statements; export structure only"; fi
+  # Cheap text screens first (no SQL is run yet).
   if grep -qE '[A-Za-z0-9._+-]+@[A-Za-z0-9-]+\.[A-Za-z]{2,}' "$s" "$m"; then die "an e-mail-like string was found in the schema files"; fi
   if grep -qF '$2y$' "$s" "$m"; then die "a password-hash-like string was found in the schema files"; fi
-  if grep -iE '^[[:space:]]*INSERT[[:space:]]+INTO' "$m" | grep -viE 'INSERT[[:space:]]+INTO[[:space:]]+`?migrations`?' >/dev/null; then
-    die "${m} inserts into a table other than migrations"
-  fi
+  # Default-deny statement guard (lab/sql_guard.php, runs in the runner container; no database needed, SQL is never printed).
+  #   structure file : DROP TABLE IF EXISTS / CREATE TABLE / ALTER TABLE ADD|MODIFY|AUTO_INCREMENT only; no data statement at all.
+  #   migrations file: ONLY "INSERT INTO migrations ... VALUES (...)" (plain names/timestamps) plus harmless SET/transaction lines.
+  info "checking ${s} with the statement guard (structure mode)"
+  runner php /lab/inject/sql_guard.php structure < "$s" || die "${s} refused by the statement guard; nothing was imported"
+  info "checking ${m} with the statement guard (migrations mode)"
+  runner php /lab/inject/sql_guard.php migrations < "$m" || die "${m} refused by the statement guard; nothing was imported"
   info "importing structure into the lab database (${DB_SVC})"
   db_client < "$s"
   db_client < "$m"

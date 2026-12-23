@@ -1,0 +1,35 @@
+گزارش تغییرات نسخه اصلاح‌شده ۲ (rn-testlab)
+==========================================
+دامنه: فقط فایل‌های rn-testlab. سورس Ravandnama و هیچ فایل دیگری تغییر نکرد. هیچ Docker، دیتابیس، تست یا اتصال زنده‌ای اجرا نشد.
+
+۱) افزونه curl  (docker/Dockerfile، docker/build_check.php جدید)
+   - تصویر رسمی php:8.4-cli معمولاً curl دارد؛ اکنون وجودش قطعی‌شده است: اگر نبود، با apt (دبیان) یا apk (آلپاین) نصب می‌شود.
+   - مرحله build فایل build_check.php را اجرا می‌کند و در صورت نبود هر مورد، build شکست می‌خورد: curl و همه توابع curl_multi_* مورد استفاده،
+     pdo_mysql با mysqlnd، json، hash، mbstring، ctype، درایور PDO mysql و PHP 8.4.x.
+   - نکته: مورد mbstring/ctype را خودم اضافه کردم چون سورس mb_substr، mb_str_split و ctype_digit را صدا می‌زند.
+   - این بررسی فقط در build اجرا می‌شود؛ هنوز اجرا نشده است.
+
+۲) تشخیص فراخواننده AuthService::uuid  (docs/INJECTION_CALLER_CHAIN.fa.txt جدید؛ lab_inject.php بدون تغییر)
+   - زنجیره فریم‌های debug_backtrace با شماره خط سورس مستند شد: فریم [0] تابع سایه در AuthService.php:225 و فریم [1] AuthService::uuid صدازده‌شده از خط 66.
+   - کد lab_inject.php با این زنجیره سازگار است و تغییری لازم نشد. ایمنی: فراخوانندگان دیگر (AuthPolicy::dummyHash، issueToken) تزریق نمی‌شوند.
+   - محدودیت صادقانه: این نتیجه از خواندن سورس و معنای مستند debug_backtrace است، نه از اجرا. اثبات اجرایی در اولین اجرای T0/P-HTTP:
+     site=AuthService.php:225 و caller=AuthService::uuid در لاگ.
+
+۳) نگهبان import-schema  (lab/sql_guard.php جدید؛ scripts/lab.sh تغییر کرد)
+   - نگهبان قبلی فقط INSERT ابتدای خط را در فایل migrations رد می‌کرد؛ UPDATE، DELETE، DROP، INSERT چندخطی، SELECT، دستورات کلاینت و INSERT داخل کامنت اجرایی را نمی‌گرفت. حذف شد.
+   - نگهبان جدید «پیش‌فرض ردکردن» است و هر دو فایل را قبل از هر اتصال به دیتابیس با توکنایزر واقعی دستورات بررسی می‌کند (رشته‌ها، بک‌تیک، کامنت‌ها، کامنت اجرایی /*! و /*M!).
+   - migrations-data.sql: فقط INSERT INTO migrations ... VALUES (مقدارهای ساده) + SET و تراکنش بی‌خطر. هر رشته باید شبیه نام مایگریشن یا زمان باشد (ایمیل و هش رد می‌شود). حداکثر ۲۰ ردیف.
+   - live-structure.sql: فقط DROP TABLE IF EXISTS، CREATE TABLE، ALTER TABLE (ADD/MODIFY/AUTO_INCREMENT/...) و همان SETها؛ هر دستور داده (INSERT/REPLACE/UPDATE/DELETE/LOAD) و SELECT داخل CREATE TABLE، trigger، view، procedure، event، user، grant رد می‌شود.
+   - بک‌اسلش بیرون از رشته، خط شروع‌شده با دستور کلاینت (source, use, system, delimiter, ...)، متن غیر ASCII بیرون رشته و کامنت یا رشته ناتمام رد می‌شود.
+   - خروجی نگهبان فقط شماره دستور و فعل و دلیل را چاپ می‌کند، هرگز متن SQL را.
+   - lab.sh: import-schema ابتدا دو فایل را با نگهبان (داخل کانتینر runner، بدون نیاز به دیتابیس) می‌سنجد و فقط اگر هر دو پذیرفته شدند وارد می‌کند. بررسی ایمیل/هش و بررسی نهایی سه نام migrations حفظ شد.
+   - نکته: ممکن است یک خروجی مجاز phpMyAdmin با دستور غیرمنتظره (مثلاً LOCK TABLES) رد شود؛ پیام دلیل را می‌دهد و فایل را باید ساده‌تر export کنید.
+   - محدودیت صادقانه: رفتار پذیرش/رد نگهبان طبق دستور شما روی هیچ ورودی اجرا نشد؛ فقط php -l و بازبینی منطق انجام شد. نخستین اجرا باید روی خروجی واقعی و یک فایل رد‌شدنی دستی تایید شود.
+
+۴) متغیرهای محیطی  (compose.yml، docs/ENV_COMPAT.fa.txt جدید)
+   - همه کلیدهای خوانده‌شده سورس فهرست و با Compose مقایسه شد. نبودِ CORS_ORIGIN، NODES، NODE_URL، NODE_NAME (همه با پیش‌فرض سازگار) به‌صورت صریح اضافه شد.
+   - ناسازگاری سورس‌محور دیگری یافت نشد. تفاوت‌های عمدی با تولید: APP_DEBUG=1، MAX_USERS=100000، TRUSTED_PROXY_HEADER=X-Forwarded-For، سرور php -S.
+   - DSN زنده را ندیده‌ام؛ در صورت وجود گزینه‌های اضافی در آن، لازم است برای مقایسه ارائه شود.
+
+فایل‌های جدید: docker/build_check.php، lab/sql_guard.php، docs/INJECTION_CALLER_CHAIN.fa.txt، docs/ENV_COMPAT.fa.txt، docs/REVISION_2.fa.txt، docs/STATIC_CHECK_REPORT_REV2.fa.txt
+فایل‌های تغییر‌یافته: docker/Dockerfile، scripts/lab.sh، compose.yml، README.fa.txt، docs/RUNBOOK.fa.txt

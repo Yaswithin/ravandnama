@@ -1,0 +1,11 @@
+گزارش بررسی ایستا نسخه ۲
+========================
+اجراشده (فقط خواندن/نحو؛ بدون Docker، دیتابیس یا تست):
+- php -l روی 6 فایل PHP (lab_inject، lab_common، pdo_probe، scenario، sql_guard، build_check): بدون خطای نحو (PHP 8.3 این محیط؛ هدف 8.4).
+- bash -n scripts/lab.sh: درست.
+- تحلیل YAML کامپوز: معتبر؛ کلید ports وجود ندارد؛ labnet از نوع internal. docker compose config اجرا نشد (طبق دستور).
+- جست‌وجوی متنی: توکن یا کلید خصوصی یافت نشد. نام میزبان‌های واقعی فقط به‌صورت توضیح متنی در docs/SAFETY و docs/ENV_COMPAT آمده؛ هیچ آدرس یا اتصالی در کد و compose نیست.
+- هش درخت سورس Ravandnama (495 فایل) قبل و بعد از این اصلاح: bc579ad3df4aafd3ecd05658facd89ba4b3734e8eade591808ee34dacd8d557d (یکسان؛ سورس تغییر نکرده).
+
+اجرا نشده:
+- build تصویر Docker و build_check.php، رفتار پذیرش/رد sql_guard روی ورودی واقعی، تزریق UUID و زنجیره backtrace، هر سناریوی S0 تا S11.

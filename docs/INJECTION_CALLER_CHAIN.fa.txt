@@ -1,0 +1,47 @@
+زنجیره تشخیص فراخواننده در lab_inject.php (PHP 8.4)
+===================================================
+وضعیت: بررسی ایستا (خواندن سورس و مستندات زبان). هیچ کدی اجرا نشده است. شواهد اجرایی در اولین اجرای P-HTTP و T0 جمع می‌شود.
+
+۱) سورس 0.6.9 (فقط خواندنی)
+   app/Services/AuthService.php  : namespace Ravandnama\Services;  final class AuthService
+   خط 66   register():   $id = self::uuid();
+   خط 223  private static function uuid(): string
+   خط 225  $b = random_bytes(16);          (بدون بک‌اسلش؛ داخل namespace)
+   خط 171  issueToken(): random_bytes(32)   (توکن؛ طول 32)
+   AuthPolicy.php خط 29  dummyHash(): random_bytes(16) داخل password_hash، فقط وقتی cost پیش‌فرض با هش ثابت فرق کند
+   CalendarService.php خط 33: random_bytes(32)
+
+۲) چرا تابع سایه انتخاب می‌شود
+   فراخوانی بدون بک‌اسلش داخل namespace در زمان اجرا اول به Ravandnama\Services\random_bytes و در صورت نبود به random_bytes سراسری می‌رسد.
+   random_bytes جزو توابع ویژه‌ای نیست که کامپایلر PHP در namespace مستقیم به opcode سراسری ببرد (مثل strlen). برای اطمینان، build با
+   opcache.enable=0 و opcache.enable_cli=0 اجرا می‌شود و تابع سایه در هر درخواست از فایل prepend تعریف می‌شود.
+   مواردی که با بک‌اسلش یا خارج از این namespace صدا زده می‌شوند (مثل public/index.php: random_bytes(4) برای ref) هرگز به سایه نمی‌رسند.
+
+۳) زنجیره debug_backtrace
+   تابع سایه این را اجرا می‌کند:  \Ravandnama\LabInject\handle($length, \debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS, 2));
+   آرگومان‌ها قبل از ورود به handle() محاسبه می‌شوند؛ پس backtrace از داخل تابع سایه گرفته می‌شود.
+   در debug_backtrace هر فریم این‌گونه خوانده می‌شود: کلیدهای function/class/type مربوط به تابعی هستند که در آن فریم در حال اجراست
+   و file/line محل «فراخوانی همان تابع» است.
+
+   فریم [0]  function = "Ravandnama\Services\random_bytes"   (بدون class)   file = AuthService.php   line = 225
+   فریم [1]  function = "uuid"   class = "Ravandnama\Services\AuthService"   type = "::"   file = AuthService.php   line = 66
+   (فریم [2] یعنی register() دیگر خواسته نمی‌شود: limit = 2.)
+
+   شرط callerOk در کد:  class === 'Ravandnama\Services\AuthService' && function === 'uuid'  که دقیقاً فریم [1] بالاست.
+   کلید class نام کلاس تعریف‌کننده تابع است؛ چون uuid() خصوصی و استاتیک و در همین کلاس تعریف شده، حتی با self:: یا static:: همین مقدار می‌آید.
+   DEBUG_BACKTRACE_PROVIDE_OBJECT فعال نیست، پس کلید object وجود ندارد و چیزی از وضعیت برنامه نشت نمی‌کند.
+   در PHP 8.4 معنای این کلیدها نسبت به 8.1 تا 8.3 تغییری نکرده است (تغییر مستندی برای debug_backtrace در 8.4 شناخته‌شده نیست؛ این مورد با اجرا تأیید نشده).
+
+۴) رفتار در حالت‌های دیگر (ایمن در برابر خطا)
+   random_bytes(16) از AuthPolicy::dummyHash : فریم [1] = AuthPolicy::dummyHash  ->  callerOk=false  ->  تزریق نمی‌شود، DELEGATED با reason=caller_mismatch.
+   random_bytes(32) از issueToken            : طول ≠ 16  ->  DELEGATED با reason=length (بایت‌ها لاگ نمی‌شوند).
+   اگر روزی uuid() از closure یا array_map صدا زده شود، فریم [1] تغییر می‌کند  ->  تزریق نمی‌شود (شکست ایمن؛ در لاگ caller_mismatch دیده می‌شود)، نه تزریق اشتباه.
+   تزریق فقط یک بار در هر درخواست: پرچم consumed.
+
+۵) شواهدی که در اولین اجرا باید در lab/log/inject.log دیده شود (انتظار، نه نتیجه)
+   REQUEST_START   shadow_defined = true            (T0b: تابع سایه از فایل prepend تعریف شده)
+   INJECTED        site = "AuthService.php:225"   caller = "AuthService::uuid"   length = 16
+   DELEGATED       reason = caller_mismatch   (اگر AuthPolicy::dummyHash صدا زده شود)
+   DELEGATED       reason = length            (توکن 32 بایتی)
+   اگر INJECTED با site یا caller متفاوت دیده شود، یا shadow_defined=false باشد، تزریق معتبر نیست و آزمایش S1/S1b نباید تفسیر شود.
+   خط 225 و 66 مربوط به سورس تاییدشده با هش EXPECTED_SOURCE_SHA256 است؛ با هر نسخه دیگر باید دوباره خوانده شود.
