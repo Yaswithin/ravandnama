@@ -197,7 +197,7 @@ function register_flow(string $label, ?string $uuid, ?string $email = null, bool
         'ids_before' => $before['ids'], 'auto_before' => $before['auto'], 'auto_after' => $after['auto'],
         'new_row' => $row, 'new_token_user_ids' => list_new($before['tokens'], $after['tokens']),
         'injection_valid' => $uuid === null ? null : (count($injected) === 1 && ($injected[0]['uuid'] ?? null) === $uuid),
-        'observed_prefix8' => $observed[0]['prefix8'] ?? null,
+        'observed_prefix_class' => $observed[0]['prefix_class'] ?? null,
         'events' => array_map(static fn($e) => array_diff_key($e, ['ts' => 1]), $events),
     ];
     if ($follow && $token !== null) {
@@ -219,7 +219,20 @@ function register_flow(string $label, ?string $uuid, ?string $email = null, bool
     return $out;
 }
 
-/** Model of how a numeric prefix is read from "<first8hex>-": returns the predicted class for this id set. */
+/** Numeric value MariaDB reads from the leading digits of "<first 8 hex>-" of a UUID (0 when there are none). */
+function numeric_prefix_of(?string $uuid): ?int
+{
+    if ($uuid === null || strlen($uuid) < 9) {
+        return null;
+    }
+    if (preg_match('/^\d+/', substr($uuid, 0, 8) . '-', $m) !== 1) {
+        return 0;
+    }
+    $t = ltrim($m[0], '0');
+    return $t === '' ? 0 : (int)$t;
+}
+
+/** Model of how a numeric prefix is read from "<first8hex>-" (used only for the fixed controlled UUIDs of the ctl scenarios). */
 function predict_prefix(string $first8, array $ids): array
 {
     $s = $first8 . '-';
@@ -235,6 +248,31 @@ function predict_prefix(string $first8, array $ids): array
         return ['class' => 'auto', 'value' => 0];
     }
     return ['class' => in_array((string)$v, $ids, true) ? 'collision_409' : 'explicit_id', 'value' => $v];
+}
+
+/**
+ * Prediction for an ordinary (unarmed) registration from the coarse class logged by the injector. Only the two baselines of the lab
+ * are understood: no accounts at all, or exactly the accounts 1..9. Any other id set gives 'unknown_prefix' (no prediction is invented).
+ */
+function predict_from_class(string $class, array $ids): string
+{
+    $n = array_map('intval', $ids);
+    sort($n);
+    $none = $n === [];
+    $seed19 = $n === [1, 2, 3, 4, 5, 6, 7, 8, 9];
+    if ($class === 'exp') {
+        return 'ambiguous_exponent';
+    }
+    if ($class === 'zero') {
+        return 'auto';
+    }
+    if ($class === 'd1_9') {
+        return $seed19 ? 'collision_409' : ($none ? 'explicit_id' : 'unknown_prefix');
+    }
+    if ($class === 'big') {
+        return ($none || $seed19) ? 'explicit_id' : 'unknown_prefix';
+    }
+    return 'unknown_prefix';
 }
 
 function observed_class(array $o, ?int $value): string
@@ -253,6 +291,41 @@ function observed_class(array $o, ?int $value): string
         return 'other_row';
     }
     return 'other_http_' . $o['http_code'];
+}
+
+/** Lab-chosen, well-formed v4 UUID whose first hex character is a letter (a-f): numeric prefix 0, so it never collides with an id. */
+function lab_uuid_v4_alpha(): string
+{
+    $b = random_bytes(16);
+    $b[0] = chr((0xa0 + ((ord($b[0]) % 6) << 4)) | (ord($b[0]) & 0x0f));
+    $b[6] = chr((ord($b[6]) & 0x0f) | 0x40);
+    $b[8] = chr((ord($b[8]) & 0x3f) | 0x80);
+    return vsprintf('%s%s-%s-%s-%s-%s%s%s', str_split(bin2hex($b), 4));
+}
+
+/** Records one assertion. The prediction (expected) and the measurement (actual) are stored apart; checks only compares them. */
+function assertion(array &$t, string $name, mixed $expected, mixed $actual): void
+{
+    $t['expected'][$name] = $expected;
+    $t['actual'][$name] = $actual;
+    $t['checks'][$name] = $expected === $actual;
+}
+
+function precondition(array &$t, string $name, bool $ok): void
+{
+    $t['preconditions'][$name] = $ok;
+}
+
+/** INVALID = a precondition failed (nothing can be concluded); FAIL = an assertion differs; PASS = all assertions equal their expectation. */
+function verdict(array $t): string
+{
+    if (in_array(false, $t['preconditions'] ?? [], true)) {
+        return 'INVALID';
+    }
+    if (($t['checks'] ?? []) === []) {
+        return 'RECORDED';
+    }
+    return in_array(false, $t['checks'], true) ? 'FAIL' : 'PASS';
 }
 
 function emit(string $file, array $row): void

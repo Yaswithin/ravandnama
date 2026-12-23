@@ -17,13 +17,15 @@
 3. بالا آوردن
    scripts/lab.sh up
    scripts/lab.sh import-schema
-   scripts/lab.sh make-baselines        # snapshotهای none و seed19
+   scripts/lab.sh make-baselines        # snapshotهای none و seed19؛ فقط روی دیتابیس کاملاً خالی (وگرنه متوقف می‌شود)
    scripts/lab.sh isolation-check       # باید ISOLATION OK بدهد؛ وگرنه ادامه ندهید
 
 4. پیش‌شرط‌ها (باید همه پاس شوند)
-   scripts/lab.sh p-sqlmode             # مستند sql_mode و نوع id از PDO (evidence/pdo_probe-main.json)
+   scripts/lab.sh p-sqlmode             # sql_mode و نوع id از PDO؛ موقتاً seed19 را برمی‌گرداند تا ردیف برای مشاهده نوع باشد، بعد none (evidence/pdo_probe-main.json)
+                                        # اگر users_id_type_conclusive=false باشد نوع نامعلوم است، نه «مشکلی نیست»
    scripts/lab.sh p-http                # P-HTTP-1..4
-   scripts/lab.sh t0                    # T0a..T0d و T-iso1..3  (T-iso3 موازی: APP_WORKERS=4 در .env و up دوباره)
+   scripts/lab.sh t0                    # T0a..T0d و T-iso1..3؛ ابتدا snapshot none را برمی‌گرداند. خروجی PASS/FAIL/INVALID، کد خروج 0 فقط برای PASS
+                                        # T-iso3 فقط با APP_WORKERS=4 در .env و up دوباره واقعاً موازی است؛ با 1 در خروجی صراحتاً «موازی نبود» می‌آید
 
 5. سناریوها (هر کدام از snapshot تازه شروع می‌شود)
    scripts/lab.sh ctl s2
@@ -59,5 +61,8 @@
    pdo_probe-*.json  probe-http-*.jsonl  t0-*.jsonl  ctl-*.jsonl  s1-*.jsonl  s1b1-*.jsonl  s1b2-*.jsonl
    source-hashes-before.txt  source-hashes-after.txt
 اگر چیزی شبیه ایمیل واقعی، هش یا توکن در خروجی دیدید، نفرستید و اعلام کنید.
+
+یادداشت: فایل‌های evidence/ توسط کانتینر (root) نوشته می‌شوند؛ در لینوکس ممکن است برای پاک‌کردن به sudo نیاز باشد.
+نتیجه ctl: CONFIRMED (پیش‌بینی برقرار)، MISMATCH (یافته، نه خرابی ابزار)، RECORDED (بدون پیش‌بینی)، INVALID (پیش‌شرط نقض شد؛ هیچ نتیجه‌ای گرفته نمی‌شود؛ کد خروج 3).
 
 یادداشت نسخه ۲: import-schema قبل از وارد کردن، هر دو فایل SQL را با lab/sql_guard.php می‌سنجد (فقط INSERT به migrations و ساختار جدول‌ها). جزئیات: docs/REVISION_2.fa.txt

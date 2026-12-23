@@ -84,6 +84,8 @@ cmd_verify_source() {
   want="$(tr -d ' \r\n' < EXPECTED_SOURCE_SHA256)"
   have="$(sha256sum "$zip" | cut -d' ' -f1)"
   [ "$want" = "$have" ] || die "ZIP hash mismatch. expected=${want} actual=${have}"
+  # A previous run made the copy read-only (chmod a-w); give the owner write access again so that it can be replaced.
+  [ ! -d source ] || chmod -R u+w source
   rm -rf source source.tmp
   mkdir source.tmp
   unzip -q "$zip" -d source.tmp
@@ -126,20 +128,26 @@ cmd_import_schema() {
   load_env
   local s=schema/live-structure.sql m=schema/migrations-data.sql
   [ -f "$s" ] || die "missing ${s} (phpMyAdmin export: structure only, with AUTO_INCREMENT values)"
-  [ -f "$m" ] || die "missing ${m} (phpMyAdmin export: DATA of the table 'migrations' only)"
+  [ -f "$m" ] || die "missing ${m} (phpMyAdmin export: DATA of the table 'migrations' only, complete inserts)"
+  # The guard and the import must see exactly the same bytes: work on private copies made once.
+  local tmp; tmp="$(mktemp -d)"
+  # shellcheck disable=SC2064
+  trap "rm -rf '${tmp}'" EXIT
+  cp "$s" "${tmp}/structure.sql"; cp "$m" "${tmp}/migrations.sql"
   # Cheap text screens first (no SQL is run yet).
-  if grep -qE '[A-Za-z0-9._+-]+@[A-Za-z0-9-]+\.[A-Za-z]{2,}' "$s" "$m"; then die "an e-mail-like string was found in the schema files"; fi
-  if grep -qF '$2y$' "$s" "$m"; then die "a password-hash-like string was found in the schema files"; fi
-  # Default-deny statement guard (lab/sql_guard.php, runs in the runner container; no database needed, SQL is never printed).
+  if grep -qE '[A-Za-z0-9._+-]+@[A-Za-z0-9-]+\.[A-Za-z]{2,}' "${tmp}/structure.sql" "${tmp}/migrations.sql"; then die "an e-mail-like string was found in the schema files"; fi
+  if grep -qF '$2y$' "${tmp}/structure.sql" "${tmp}/migrations.sql"; then die "a password-hash-like string was found in the schema files"; fi
+  # Default-deny statement guard (lab/sql_guard.php, runs in the runner container; no database needed, the SQL is never printed).
+  # Anything it cannot prove valid stops the import. Nothing is imported unless BOTH files are accepted.
   #   structure file : DROP TABLE IF EXISTS / CREATE TABLE / ALTER TABLE ADD|MODIFY|AUTO_INCREMENT only; no data statement at all.
-  #   migrations file: ONLY "INSERT INTO migrations ... VALUES (...)" (plain names/timestamps) plus harmless SET/transaction lines.
+  #   migrations file: ONLY "INSERT INTO migrations (...) VALUES (...)" with exactly the three expected names, plus harmless SET/transaction lines.
   info "checking ${s} with the statement guard (structure mode)"
-  runner php /lab/inject/sql_guard.php structure < "$s" || die "${s} refused by the statement guard; nothing was imported"
+  runner php /lab/inject/sql_guard.php structure < "${tmp}/structure.sql" || die "${s} refused by the statement guard; nothing was imported"
   info "checking ${m} with the statement guard (migrations mode)"
-  runner php /lab/inject/sql_guard.php migrations < "$m" || die "${m} refused by the statement guard; nothing was imported"
+  runner php /lab/inject/sql_guard.php migrations < "${tmp}/migrations.sql" || die "${m} refused by the statement guard; nothing was imported"
   info "importing structure into the lab database (${DB_SVC})"
-  db_client < "$s"
-  db_client < "$m"
+  db_client < "${tmp}/structure.sql"
+  db_client < "${tmp}/migrations.sql"
   local names
   names="$(echo 'SELECT GROUP_CONCAT(name ORDER BY name SEPARATOR ",") FROM migrations;' | db_client | tail -n 1)"
   [ "$names" = "001_init.sql,002_calendar_feed.sql,schema_doctor_v1" ] || die "migrations table must hold exactly the three live names; found: ${names}"
@@ -165,13 +173,18 @@ cmd_seed() {
   load_env
   local n="${1:?seed name}"
   [ -f "seeds/${n}.sql" ] || die "no seed ${n}"
-  if grep -vE '^(--.*|[[:space:]]*|INSERT INTO `users`.*|\([0-9]+, .lab-seed-[0-9]+@lab\.invalid., .LAB-NOT-A-REAL-HASH., .[0-9: -]+.\)[,;])$' "seeds/${n}.sql" | grep -q .; then
+  # Only comment lines, blank lines, the single INSERT header for the users table and the synthetic rows are accepted.
+  if grep -vE '^(--.*|[[:space:]]*|INSERT INTO `users` \(`id`, `email`, `password_hash`, `created_at`\) VALUES|\([0-9]+, .lab-seed-[0-9]+@lab\.invalid., .LAB-NOT-A-REAL-HASH., .[0-9: -]+.\)[,;])$' "seeds/${n}.sql" | grep -q .; then
     die "seed file has unexpected content"
   fi
   db_client < "seeds/${n}.sql"
 }
 
 cmd_make_baselines() {
+  load_env
+  local rows
+  rows="$(echo 'SELECT (SELECT COUNT(*) FROM users) + (SELECT COUNT(*) FROM tokens) + (SELECT COUNT(*) FROM records);' | db_client | tail -n 1)"
+  [ "$rows" = "0" ] || die "the lab database already holds rows (${rows}); the 'none' baseline must be empty. Run: RNLAB_CONFIRM_DESTROY=${PROJECT} scripts/lab.sh destroy, then up and import-schema again"
   cmd_snapshot none
   cmd_seed seed_1_9
   cmd_snapshot seed19
@@ -188,14 +201,26 @@ cmd_isolation_check() {
   if dc config 2>/dev/null | grep -qE '^[[:space:]]+ports:'; then echo "FAIL a published port exists"; fail=1; else echo "PASS no published ports"; fi
   for svc in "$APP_SVC" "$DB_SVC"; do
     cid="$(dc ps -q "$svc")"
-    if [ -n "$cid" ] && docker exec "$cid" sh -c 'awk "NR>1 && \$2==\"00000000\"" /proc/net/route' | grep -q .; then
+    if [ -z "$cid" ]; then echo "FAIL ${svc} is not running; cannot verify its routes"; fail=1; continue; fi
+    # Pure sh (no awk): a missing tool must never turn into a false PASS. Any failure to read the table is a FAIL.
+    if ! routes="$(docker exec "$cid" sh -c 'test -r /proc/net/route && while read -r _ dest _; do [ "$dest" = "00000000" ] && echo DEFAULT; done < /proc/net/route; exit 0')"; then
+      echo "FAIL ${svc}: could not read the routing table"; fail=1
+    elif ! docker exec "$cid" sh -c 'test -r /proc/net/route' >/dev/null 2>&1; then
+      echo "FAIL ${svc}: /proc/net/route not readable"; fail=1
+    elif [ -n "$routes" ]; then
       echo "FAIL ${svc} has a default route"; fail=1
     else
       echo "PASS ${svc} has no default route"
     fi
+    pb="$(docker inspect -f '{{json .HostConfig.PortBindings}}' "$cid")"
+    case "$pb" in "{}"|"null") echo "PASS ${svc} publishes no port" ;; *) echo "FAIL ${svc} has port bindings: ${pb}"; fail=1 ;; esac
   done
   mounts="$(docker inspect -f '{{range .Mounts}}{{.Destination}}={{.RW}} {{end}}' "$(dc ps -q "$APP_SVC")")"
   echo "$mounts" | tr ' ' '\n' | grep -q '^/srv/app=false$' && echo "PASS source mounted read-only" || { echo "FAIL source mount is not read-only (${mounts})"; fail=1; }
+  echo "$mounts" | tr ' ' '\n' | grep -q '^/lab/inject=false$' && echo "PASS lab scripts mounted read-only" || { echo "FAIL /lab/inject is not read-only (${mounts})"; fail=1; }
+  # the only writable mounts of the app must be the two documented log volumes
+  rw="$(echo "$mounts" | tr ' ' '\n' | grep '=true$' | sed 's/=true$//' | sort | tr '\n' ' ')"
+  [ "$rw" = "/lab/log /srv/app/storage/logs " ] && echo "PASS writable mounts are only the log volumes" || { echo "FAIL unexpected writable mounts: ${rw}"; fail=1; }
   # the pattern is assembled from pieces so that this script does not match itself
   live_pat='ravandnama''os|aqe''lan|ct\.''ws|infinity''free|epi''zy'
   if grep -rniE "$live_pat" compose.yml .env.example lab scripts seeds docker >/dev/null 2>&1; then
@@ -206,9 +231,14 @@ cmd_isolation_check() {
   [ "$fail" = 0 ] && info "ISOLATION OK" || die "ISOLATION CHECK FAILED"
 }
 
-cmd_p_sqlmode() { load_env; runner php /lab/inject/pdo_probe.php "out=pdo_probe-${STACK}"; }
+cmd_p_sqlmode() {   # needs rows to observe the PHP type of users.id: temporarily uses the seed19 baseline, then returns to the empty one
+  load_env
+  cmd_restore seed19
+  runner php /lab/inject/pdo_probe.php "out=pdo_probe-${STACK}"
+  cmd_restore none
+}
 cmd_p_http() { load_env; runner php /lab/inject/scenario.php probe-http "out=probe-http-${STACK}"; }
-cmd_t0() { load_env; runner php /lab/inject/scenario.php t0 "out=t0-${STACK}"; }
+cmd_t0() { load_env; cmd_restore none; runner php /lab/inject/scenario.php t0 "out=t0-${STACK}"; }
 
 cmd_s1() {
   load_env

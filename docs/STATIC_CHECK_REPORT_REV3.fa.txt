@@ -1,0 +1,18 @@
+گزارش بررسی ایستای نسخه ۳
+========================
+مبنا: کامیت 3f1bfd0. فقط بررسی ایستا و lint (بدون Docker، دیتابیس، سناریو یا تست runtime).
+
+اجراشده
+- php -l روی lab_inject، lab_common، pdo_probe، scenario، sql_guard، build_check: بدون خطای نحو (PHP 8.3 این محیط؛ هدف 8.4).
+- bash -n scripts/lab.sh: درست.
+- تحلیل YAML کامپوز: معتبر؛ ports وجود ندارد؛ labnet internal؛ سورس و /lab/inject فقط :ro.
+- جست‌وجوی متنی: ابزار شبکه‌ای (curl/wget/ssh/...) در اسکریپت‌ها و compose وجود ندارد (curl فقط به‌عنوان افزونه PHP در Dockerfile)؛ mysql -h وجود ندارد؛ توکن/کلید خصوصی/هش bcrypt نیست؛
+  نام میزبان زنده در compose، .env.example، lab، scripts، seeds، docker نیست؛ prefix8 و لاگ بایت خام حذف شد (تنها bin2hex باقی‌مانده متغیر محلی در حافظه است).
+- هش درخت سورس Ravandnama (495 فایل) قبل و بعد: bc579ad3df4aafd3ecd05658facd89ba4b3734e8eade591808ee34dacd8d557d (یکسان).
+- بازبینی خط‌به‌خط منطق sql_guard (تحلیل ذهنی، بدون اجرا) برای موارد: چنددستوری با ; ، کامنت اجرایی با DROP/UPDATE، INSERT چندخطی، INSERT با SELECT/تابع/ON DUPLICATE، SET NAMES gbk،
+  فایل بریده، بدون ; پایانی، نبود جدول‌های لازم، INSERT به جدول دیگر، نام مایگریشن اضافه/تکراری/ناقص.
+  هر مورد طبق منطق فعلی رد می‌شود؛ این نتیجه اجرا نشده است.
+
+اجرا نشده (تأییدنشده)
+- build تصویر Docker و build_check.php؛ docker compose config.
+- رفتار واقعی sql_guard روی ورودی‌ها؛ تزریق UUID و زنجیره backtrace؛ هر یک از T0، P-HTTP، S1 تا S11؛ isolation-check؛ نوع PHP ستون id.

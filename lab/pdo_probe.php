@@ -4,6 +4,8 @@ declare(strict_types=1);
 /*
  * Scenario C probe. READ-ONLY. Prints types, versions and server settings only.
  * It never prints a row value (no id, no email, no hash). Run inside the lab network.
+ * The PHP type of users.id is only observable when a row exists: run it after "scripts/lab.sh seed seed_1_9" (or read the types from ctl results);
+ * on an empty table the fields users_id_type_conclusive / prepared_select_type_conclusive are false and the type is NOT known.
  */
 require __DIR__ . '/lab_common.php';
 $args = parse_args(array_slice($argv, 1));
@@ -47,12 +49,16 @@ foreach ([false, true] as $emulate) {
     ];
     $row = $st->fetch();
     $run['users_id_php_type'] = $row === false ? 'no_rows' : gettype($row['id']);
+    // Without a row the PHP type of users.id cannot be observed: the answer is then INCONCLUSIVE, never "fine".
+    $run['users_id_type_conclusive'] = $row !== false;
+    $run['users_rows'] = (int)$pdo->query('SELECT COUNT(*) AS c FROM users')->fetch()['c'];
     $c = $pdo->query('SELECT CAST(5 AS UNSIGNED) AS u')->fetch();
     $run['cast_unsigned_php_type'] = gettype($c['u']);
     $ps = $pdo->prepare('SELECT id FROM users WHERE id = ?');
     $ps->execute([5]);
     $pr = $ps->fetch();
     $run['prepared_select_php_type'] = $pr === false ? 'no_rows' : gettype($pr['id']);
+    $run['prepared_select_type_conclusive'] = $pr !== false;   // needs a row with id 5 (seed_1_9)
     $report['runs'][] = $run;
 }
 

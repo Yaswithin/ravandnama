@@ -17,11 +17,30 @@ declare(strict_types=1);
  *
  * State lives only in $GLOBALS['__rn_lab'], rebuilt at the start of each request. Nothing else is kept between requests
  * (no file, no APCu, no static variable). The log file only records events; it is never read back as state.
- * Bytes of any call other than AuthService::uuid are never logged (tokens stay out of the log).
+ * No random byte is ever written to the log. Bytes of any call other than AuthService::uuid are not logged at all (tokens stay out of the log).
+ * In observe mode (unarmed) the genuine UUID is only classified inside this file (prefix_class(): zero | d1_9 | big | exp) and
+ * only that coarse label is logged: no byte, no hex digit and no digit string of the real UUID.
  */
 
 namespace Ravandnama\LabInject {
     const UUID_V4 = '/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/';
+
+    /**
+     * Coarse class of the numeric prefix MariaDB reads from "<first 8 hex characters>-" (zero: 0 or no digits, d1_9: value 1..9,
+     * big: value >= 10, exp: digits followed by e<digit>, which is ambiguous). Computed in memory, never logged as bytes or digits.
+     */
+    function prefix_class(string $bytes): string
+    {
+        $s = \bin2hex(\substr($bytes, 0, 4)) . '-';
+        if (\preg_match('/^\d+[eE][+-]?\d/', $s) === 1) {
+            return 'exp';
+        }
+        if (\preg_match('/^(\d+)/', $s, $m) !== 1) {
+            return 'zero';
+        }
+        $t = \ltrim($m[1], '0');
+        return $t === '' ? 'zero' : (\strlen($t) === 1 ? 'd1_9' : 'big');
+    }
 
     function log_event(string $ev, array $data = []): void
     {
@@ -64,9 +83,9 @@ namespace Ravandnama\LabInject {
 
         $bytes = \random_bytes($length);
         if (!$s['armed'] && $length === 16 && $callerOk) {
-            // Observe mode: genuine random bytes, only the first four bytes (the UUID prefix) are written down.
+            // Observe mode: the genuine bytes are returned unchanged. Only a coarse label is logged, never a byte or digit.
             $s['observed']++;
-            log_event('OBSERVED_UUID', ['seq' => $s['seq'], 'site' => $site, 'caller' => $short, 'prefix8' => \bin2hex(\substr($bytes, 0, 4))]);
+            log_event('OBSERVED_UUID', ['seq' => $s['seq'], 'site' => $site, 'caller' => $short, 'prefix_class' => prefix_class($bytes)]);
             return $bytes;
         }
         $reason = 'not_armed';
