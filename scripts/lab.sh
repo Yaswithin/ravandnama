@@ -43,7 +43,7 @@ runner() {
 }
 
 db_client() {   # reads SQL from stdin; password goes through the environment, not the command line
-  dc exec -T -e "MYSQL_PWD=${LAB_DB_PASS}" "$DB_SVC" mariadb --default-character-set=utf8mb4 -u"${LAB_DB_USER}" "${LAB_DB_NAME}"
+  dc exec -T -e "MYSQL_PWD=${LAB_DB_PASS}" "$DB_SVC" mariadb --default-character-set=utf8mb4 "$@" -u"${LAB_DB_USER}" "${LAB_DB_NAME}"
 }
 
 wait_db() {
@@ -180,11 +180,40 @@ cmd_seed() {
   db_client < "seeds/${n}.sql"
 }
 
+# Read-only: every base table of the lab database (names taken from the imported schema, never from a fixed list) must hold zero rows,
+# except the bookkeeping table `migrations`, which must hold exactly the three expected names. Exact COUNT(*) is used (TABLE_ROWS is only an estimate).
+assert_baseline_empty() {
+  local tables t sql="" counts nonempty="" name cnt n_tables n_lines names req
+  tables="$(echo "SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_TYPE = 'BASE TABLE' ORDER BY TABLE_NAME;" | db_client -N)" \
+    || die "could not list the tables of the lab database"
+  [ -n "$tables" ] || die "the lab database has no tables; run import-schema first"
+  for req in users tokens records login_attempts migrations; do
+    printf '%s\n' "$tables" | grep -qx "$req" || die "table ${req} is missing in the lab database; import-schema did not complete"
+  done
+  n_tables=0
+  while IFS= read -r t; do
+    [[ "$t" =~ ^[A-Za-z0-9_]+$ ]] || die "a table name has unexpected characters; it cannot be checked safely"
+    sql+="SELECT '${t}', COUNT(*) FROM \`${t}\` UNION ALL "
+    n_tables=$((n_tables + 1))
+  done <<< "$tables"
+  sql="${sql% UNION ALL };"
+  counts="$(printf '%s\n' "$sql" | db_client -N)" || die "could not count the rows of the lab tables"
+  n_lines="$(printf '%s\n' "$counts" | grep -c . || true)"   # grep -c exits 1 on zero lines; that must reach the check below, not abort silently
+  [ "$n_lines" = "$n_tables" ] || die "row counts are incomplete (${n_lines} of ${n_tables} tables); refusing to build a baseline"
+  while IFS=$'\t' read -r name cnt; do
+    [ "$name" = "migrations" ] && continue
+    [[ "$cnt" =~ ^[0-9]+$ ]] || die "unreadable row count for table ${name}"
+    [ "$cnt" = "0" ] || nonempty+=" ${name}=${cnt}"
+  done <<< "$counts"
+  [ -z "$nonempty" ] || die "these tables already hold rows:${nonempty}. The 'none' baseline must be empty. Run: RNLAB_CONFIRM_DESTROY=${PROJECT} scripts/lab.sh destroy, then up and import-schema again"
+  names="$(echo 'SELECT GROUP_CONCAT(name ORDER BY name SEPARATOR ",") FROM migrations;' | db_client -N)" || die "could not read the migrations table"
+  [ "$names" = "001_init.sql,002_calendar_feed.sql,schema_doctor_v1" ] || die "migrations must hold exactly the three expected names; found: ${names}"
+  info "baseline check: ${n_tables} tables, all empty except migrations (the three expected names)"
+}
+
 cmd_make_baselines() {
   load_env
-  local rows
-  rows="$(echo 'SELECT (SELECT COUNT(*) FROM users) + (SELECT COUNT(*) FROM tokens) + (SELECT COUNT(*) FROM records);' | db_client | tail -n 1)"
-  [ "$rows" = "0" ] || die "the lab database already holds rows (${rows}); the 'none' baseline must be empty. Run: RNLAB_CONFIRM_DESTROY=${PROJECT} scripts/lab.sh destroy, then up and import-schema again"
+  assert_baseline_empty          # read-only, and before any snapshot or seed
   cmd_snapshot none
   cmd_seed seed_1_9
   cmd_snapshot seed19
@@ -231,11 +260,37 @@ cmd_isolation_check() {
   [ "$fail" = 0 ] && info "ISOLATION OK" || die "ISOLATION CHECK FAILED"
 }
 
-cmd_p_sqlmode() {   # needs rows to observe the PHP type of users.id: temporarily uses the seed19 baseline, then returns to the empty one
+# p-sqlmode needs rows to observe the PHP type of users.id: it temporarily loads seed19 and ALWAYS returns to the empty baseline.
+# The restore runs from an EXIT trap, so it happens after success, after a failing probe (set -e), after die, and after Ctrl-C / SIGTERM.
+# The probe's own exit status is never hidden. If the restore itself fails, that is reported loudly and the exit status is non-zero.
+P_SQLMODE_DIRTY=0
+p_sqlmode_cleanup() {
+  local orig=$?
+  trap - EXIT INT TERM
+  if [ "$P_SQLMODE_DIRTY" = 1 ]; then
+    P_SQLMODE_DIRTY=0
+    [ "$orig" = 0 ] || echo "p-sqlmode FAILED (exit status ${orig}); restoring the empty baseline anyway" >&2
+    if ! ( cmd_restore none ); then
+      echo "ERROR: RESTORE OF THE EMPTY BASELINE FAILED. The lab database may still hold seed19 data (or a half-restored state)." >&2
+      echo "       Do NOT run scenarios. Run: scripts/lab.sh restore none   (or destroy and rebuild the lab)." >&2
+      [ "$orig" != 0 ] || orig=1
+    else
+      info "empty baseline (none) restored" >&2
+    fi
+  fi
+  exit "$orig"
+}
+
+cmd_p_sqlmode() {
   load_env
+  # Both baselines must exist BEFORE anything is changed, so that the way back is guaranteed to be possible.
+  [ -f "snapshots/${STACK}-seed19.sql" ] && [ -f "snapshots/${STACK}-none.sql" ] || die "baselines missing for stack ${STACK}; run make-baselines first"
+  trap p_sqlmode_cleanup EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  P_SQLMODE_DIRTY=1              # from here on the empty baseline must be restored, whatever happens (also if the first restore fails half-way)
   cmd_restore seed19
   runner php /lab/inject/pdo_probe.php "out=pdo_probe-${STACK}"
-  cmd_restore none
 }
 cmd_p_http() { load_env; runner php /lab/inject/scenario.php probe-http "out=probe-http-${STACK}"; }
 cmd_t0() { load_env; cmd_restore none; runner php /lab/inject/scenario.php t0 "out=t0-${STACK}"; }
